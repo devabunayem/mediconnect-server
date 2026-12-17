@@ -11,4 +11,6 @@ export const env = {
   stripeSecretKey: process.env.STRIPE_SECRET_KEY || '',
   stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET || '',
   clientUrl: process.env.CLIENT_URL || 'http://localhost:3000',
+  adminEmail: process.env.ADMIN_EMAIL || 'admin@mediconnect.com',
+  adminPassword: process.env.ADMIN_PASSWORD || 'Admin@1234',
 } as const;

@@ -3,7 +3,14 @@ import express from 'express';
 import helmet from 'helmet';
 import { env } from './config/env.js';
 import { errorHandler, notFoundHandler } from './middlewares/error.middleware.js';
+import { adminRouter } from './routes/admin.route.js';
+import { analyticsRouter } from './routes/analytics.route.js';
+import { appointmentsRouter } from './routes/appointments.route.js';
+import { authRouter } from './routes/auth.route.js';
+import { contactRouter } from './routes/contact.route.js';
+import { doctorsRouter } from './routes/doctors.route.js';
 import { healthRouter } from './routes/health.route.js';
+import { slotsRouter } from './routes/slots.route.js';
 
 export const app = express();
 
@@ -25,6 +32,13 @@ app.get('/', (_req, res) => {
 });
 
 app.use('/api/v1', healthRouter);
+app.use('/api/v1/auth', authRouter);
+app.use('/api/v1', doctorsRouter);
+app.use('/api/v1/slots', slotsRouter);
+app.use('/api/v1/appointments', appointmentsRouter);
+app.use('/api/v1/analytics', analyticsRouter);
+app.use('/api/v1/admin', adminRouter);
+app.use('/api/v1/contact', contactRouter);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

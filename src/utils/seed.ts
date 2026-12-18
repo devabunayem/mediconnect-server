@@ -218,32 +218,42 @@ export async function seedInitialData(): Promise<void> {
       await doctor.save();
     }
 
-    const slotCount = await Slot.countDocuments({ doctorId: doctor._id });
-    if (slotCount === 0) {
-      await Slot.insertMany([
-        {
-          doctorId: doctor._id,
-          doctorName: doctor.name,
-          clinicAffiliation: doctor.clinicAffiliation,
-          date: offsetDateISO(1 + (i % 3)),
-          startTime: '10:00',
-          endTime: '10:30',
-          consultationFee: spec.consultationFee,
-          mode: 'Online',
-          isBooked: false,
-        },
-        {
-          doctorId: doctor._id,
-          doctorName: doctor.name,
-          clinicAffiliation: doctor.clinicAffiliation,
-          date: offsetDateISO(2 + (i % 3)),
-          startTime: '16:00',
-          endTime: '16:30',
-          consultationFee: spec.consultationFee,
-          mode: 'In-Person',
-          isBooked: false,
-        },
-      ]);
+    const existingSlots = await Slot.find({ doctorId: doctor._id }).select('date startTime');
+    if (existingSlots.length < 10) {
+      const existingKeys = new Set(existingSlots.map((s) => `${s.date}|${s.startTime}`));
+      const scheduleWindows = [
+        { startTime: '09:30', endTime: '10:00', mode: 'Online' as const },
+        { startTime: '11:00', endTime: '11:30', mode: 'In-Person' as const },
+        { startTime: '14:00', endTime: '14:30', mode: 'Online' as const },
+        { startTime: '16:00', endTime: '16:30', mode: 'In-Person' as const },
+        { startTime: '18:30', endTime: '19:00', mode: 'Online' as const },
+      ];
+      const docsToInsert = [];
+      for (let day = 1; day <= 5; day++) {
+        const dateStr = offsetDateISO(day);
+        for (let slotIdx = 0; slotIdx < scheduleWindows.length; slotIdx++) {
+          const w = scheduleWindows[slotIdx];
+          if (existingKeys.has(`${dateStr}|${w.startTime}`)) continue;
+          const preBooked =
+            (day === 1 && slotIdx === 1) ||
+            (day === 2 && slotIdx === 2) ||
+            (day === 3 && slotIdx === 0);
+          docsToInsert.push({
+            doctorId: doctor._id,
+            doctorName: doctor.name,
+            clinicAffiliation: doctor.clinicAffiliation,
+            date: dateStr,
+            startTime: w.startTime,
+            endTime: w.endTime,
+            consultationFee: spec.consultationFee,
+            mode: w.mode,
+            isBooked: preBooked,
+          });
+        }
+      }
+      if (docsToInsert.length > 0) {
+        await Slot.insertMany(docsToInsert);
+      }
     }
   }
 }

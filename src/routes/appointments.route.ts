@@ -13,7 +13,14 @@ export const appointmentsRouter = Router();
 
 const createBookingSchema = z.object({
   slotId: z.string().min(1, 'Slot ID is required'),
-  symptoms: z.string().optional(),
+  preferredMode: z.enum(['Online', 'In-Person']).optional(),
+  patientName: z.string().trim().min(2, 'Patient full name is required'),
+  patientPhone: z.string().trim().min(6, 'Valid contact phone number is required'),
+  visitType: z.enum(['First Consultation', 'Regular Follow-up', 'Urgent Assessment']),
+  symptoms: z
+    .string()
+    .trim()
+    .min(5, 'Please briefly describe your symptoms or health concern'),
 });
 
 const statusUpdateSchema = z.object({
@@ -46,7 +53,14 @@ appointmentsRouter.post(
       return;
     }
 
-    const { slotId, symptoms } = parsed.data;
+    const {
+      slotId,
+      preferredMode,
+      patientName,
+      patientPhone,
+      visitType,
+      symptoms,
+    } = parsed.data;
     const slot = await Slot.findById(slotId);
     if (!slot) {
       res.status(404).json({ success: false, message: 'Consultation slot not found' });
@@ -88,10 +102,13 @@ appointmentsRouter.post(
       date: slot.date,
       startTime: slot.startTime,
       endTime: slot.endTime,
-      mode: slot.mode,
+      mode: preferredMode || slot.mode,
       consultationFee: slot.consultationFee,
       status: 'Pending',
       paymentStatus: 'Unpaid',
+      patientName,
+      patientPhone,
+      visitType,
       symptoms,
     });
 

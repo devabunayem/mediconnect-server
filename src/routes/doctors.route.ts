@@ -183,7 +183,6 @@ doctorsRouter.get('/doctors/:id', async (req: Request, res: Response) => {
 
   const slots = await Slot.find({
     doctorId: doctor._id,
-    isBooked: false,
   }).sort({ date: 1, startTime: 1 });
 
   res.json({ success: true, doctor, slots });

@@ -10,6 +10,12 @@ export type AppointmentStatus =
 
 export type PaymentStatus = 'Paid' | 'Unpaid';
 
+export type { ConsultationMode };
+export type VisitType =
+  | 'First Consultation'
+  | 'Regular Follow-up'
+  | 'Urgent Assessment';
+
 export interface IAppointment extends Document {
   patientId: Types.ObjectId;
   doctorId: Types.ObjectId;
@@ -21,6 +27,9 @@ export interface IAppointment extends Document {
   consultationFee: number;
   status: AppointmentStatus;
   paymentStatus: PaymentStatus;
+  patientName?: string;
+  patientPhone?: string;
+  visitType?: VisitType;
   symptoms?: string;
   attendanceMarked: boolean;
   prescription?: string;
@@ -58,6 +67,12 @@ const appointmentSchema = new Schema<IAppointment>(
       type: String,
       enum: ['Paid', 'Unpaid'],
       default: 'Unpaid',
+    },
+    patientName: { type: String, trim: true },
+    patientPhone: { type: String, trim: true },
+    visitType: {
+      type: String,
+      enum: ['First Consultation', 'Regular Follow-up', 'Urgent Assessment'],
     },
     symptoms: { type: String, trim: true },
     attendanceMarked: { type: Boolean, default: false },

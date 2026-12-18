@@ -5,21 +5,29 @@ import { User } from '../models/user.model.js';
 
 export const doctorsRouter = Router();
 
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /**
  * GET /api/v1/doctors
- * Compound query, multi-field filtering, sorting, and server-side pagination.
+ * Compound query, multi-field filtering, slot-mode matching, sorting, and pagination.
  */
 doctorsRouter.get('/doctors', async (req: Request, res: Response) => {
   const {
     search,
     department,
+    departments,
     minFee,
     maxFee,
+    minRating,
+    minExperience,
+    mode,
     location,
     featured,
     sort = 'rating',
     page = '1',
-    limit = '9',
+    limit = '12',
   } = req.query as Record<string, string | undefined>;
 
   const filter: Record<string, unknown> = {
@@ -31,12 +39,18 @@ doctorsRouter.get('/doctors', async (req: Request, res: Response) => {
     filter.isVerified = true;
   }
 
-  if (department) {
-    filter.department = { $regex: new RegExp(`^${department}$`, 'i') };
+  const deptList = (departments || department || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (deptList.length > 0) {
+    filter.department = {
+      $in: deptList.map((d) => new RegExp(`^${escapeRegex(d)}$`, 'i')),
+    };
   }
 
   if (location) {
-    filter.location = { $regex: new RegExp(location, 'i') };
+    filter.location = { $regex: new RegExp(escapeRegex(location.trim()), 'i') };
   }
 
   if (minFee || maxFee) {
@@ -48,19 +62,42 @@ doctorsRouter.get('/doctors', async (req: Request, res: Response) => {
     }
   }
 
+  if (minRating && !Number.isNaN(Number(minRating))) {
+    filter.averageRating = { $gte: Number(minRating) };
+  }
+
+  if (minExperience && !Number.isNaN(Number(minExperience))) {
+    filter.experienceYears = { $gte: Number(minExperience) };
+  }
+
+  if (mode) {
+    const modes = mode
+      .split(',')
+      .map((m) => m.trim())
+      .filter((m) => m === 'Online' || m === 'In-Person');
+    if (modes.length > 0) {
+      const slotDoctorIds = await Slot.distinct('doctorId', {
+        mode: { $in: modes },
+        isBooked: false,
+      });
+      filter._id = { $in: slotDoctorIds };
+    }
+  }
+
   if (search) {
-    const regex = new RegExp(search, 'i');
+    const regex = new RegExp(escapeRegex(search.trim()), 'i');
     filter.$or = [
       { name: regex },
       { department: regex },
       { qualifications: regex },
       { clinicAffiliation: regex },
       { location: regex },
+      { bio: regex },
     ];
   }
 
   const pageNum = Math.max(1, Number(page) || 1);
-  const limitNum = Math.min(50, Math.max(1, Number(limit) || 9));
+  const limitNum = Math.min(50, Math.max(1, Number(limit) || 12));
   const skip = (pageNum - 1) * limitNum;
 
   let sortOption: Record<string, 1 | -1> = { averageRating: -1, totalReviews: -1 };
@@ -73,13 +110,57 @@ doctorsRouter.get('/doctors', async (req: Request, res: Response) => {
       .select('-passwordHash -savedSpecialists')
       .sort(sortOption)
       .skip(skip)
-      .limit(limitNum),
+      .limit(limitNum)
+      .lean(),
     User.countDocuments(filter),
   ]);
 
+  const doctorIds = doctors.map((doc) => doc._id);
+  const slotSummaries =
+    doctorIds.length > 0
+      ? await Slot.aggregate<{
+          _id: unknown;
+          openSlotsCount: number;
+          availableModes: string[];
+          nextSlotDate: string;
+        }>([
+          { $match: { doctorId: { $in: doctorIds }, isBooked: false } },
+          { $sort: { date: 1, startTime: 1 } },
+          {
+            $group: {
+              _id: '$doctorId',
+              openSlotsCount: { $sum: 1 },
+              availableModes: { $addToSet: '$mode' },
+              nextSlotDate: { $first: '$date' },
+            },
+          },
+        ])
+      : [];
+
+  const slotMap = new Map(
+    slotSummaries.map((entry) => [
+      String(entry._id),
+      {
+        openSlotsCount: entry.openSlotsCount,
+        availableModes: entry.availableModes,
+        nextSlotDate: entry.nextSlotDate,
+      },
+    ])
+  );
+
+  const enrichedDoctors = doctors.map((doc) => {
+    const slotInfo = slotMap.get(String(doc._id));
+    return {
+      ...doc,
+      openSlotsCount: slotInfo?.openSlotsCount ?? 0,
+      availableModes: slotInfo?.availableModes ?? [],
+      nextSlotDate: slotInfo?.nextSlotDate ?? null,
+    };
+  });
+
   res.json({
     success: true,
-    doctors,
+    doctors: enrichedDoctors,
     pagination: {
       total,
       page: pageNum,

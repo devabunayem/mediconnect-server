@@ -1,23 +1,43 @@
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/devabunayem/mediconnect-client/main/public/images/mediconnect-mark.svg" alt="MediConnect Logo" width="72" height="72" />
+<img src="https://raw.githubusercontent.com/devabunayem/mediconnect-client/main/public/images/mediconnect-mark.svg" alt="MediConnect Logo" width="68" height="68" />
 
-# MediConnect Server
+<br />
 
-**REST API & real-time backend for the MediConnect telehealth platform**
+<a href="https://github.com/devabunayem/mediconnect-server">
+  <img src="https://readme-typing-svg.demolab.com?font=Geist&weight=800&size=32&pause=1400&color=1256D8&center=true&vCenter=true&width=760&height=52&lines=MEDICONNECT+API+%26+BACKEND+ENGINE;EXPRESS+5+%2B+MONGODB+%2B+STRIPE+%2B+AI" alt="MediConnect API & Backend Engine" />
+</a>
 
-*Express 5 + TypeScript + MongoDB Atlas powering JWT & Google OAuth authentication, collision-free slot booking, Asia/Dhaka past-slot enforcement, Stripe Checkout verification, analytics, and live MongoDB-grounded Groq AI chat.*
+**REST API powering JWT & Google OAuth authentication, collision-free booking,<br />Asia/Dhaka past-slot enforcement, Stripe Checkout, and live Groq RAG AI chat.**
+
+<br />
 
 <p>
-  <img src="https://img.shields.io/badge/Node.js-20+-339933?style=for-the-badge&logo=nodedotjs&logoColor=white" alt="Node.js" />
-  <img src="https://img.shields.io/badge/Express-5-0D0D0D?style=for-the-badge&logo=express&logoColor=white" alt="Express 5" />
-  <img src="https://img.shields.io/badge/TypeScript-5-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript 5" />
-  <img src="https://img.shields.io/badge/MongoDB_Atlas-Mongoose-47A248?style=for-the-badge&logo=mongodb&logoColor=white" alt="MongoDB Atlas" />
-  <img src="https://img.shields.io/badge/Stripe-SDK-635BFF?style=for-the-badge&logo=stripe&logoColor=white" alt="Stripe" />
-  <img src="https://img.shields.io/badge/Groq-LLM_API-F55036?style=for-the-badge" alt="Groq LLM" />
+  <a href="https://mediconnect-client.vercel.app">
+    <img src="https://img.shields.io/badge/LIVE_SITE-MEDICONNECT--CLIENT-1256D8?style=for-the-badge&logo=vercel&logoColor=white" alt="Live Site" />
+  </a>
+  <a href="https://github.com/devabunayem/mediconnect-server">
+    <img src="https://img.shields.io/badge/SERVER_REPO-GITHUB-0D0D0D?style=for-the-badge&logo=github&logoColor=white" alt="Server Repo" />
+  </a>
+</p>
+<p>
+  <a href="https://github.com/devabunayem/mediconnect-client">
+    <img src="https://img.shields.io/badge/CLIENT_REPO-GITHUB-0B2F7A?style=for-the-badge&logo=github&logoColor=white" alt="Client Repo" />
+  </a>
 </p>
 
-**[Client Repository](https://github.com/devabunayem/mediconnect-client)** · **[API Health Check](http://localhost:5000/api/v1/health)** · **[Report Issue](https://github.com/devabunayem/mediconnect-server/issues)**
+<br />
+
+<p>
+  <img src="https://skillicons.dev/icons?i=nodejs,express,ts,mongodb,vercel&theme=dark" alt="Backend Stack Icons" />
+</p>
+
+<p>
+  <img src="https://img.shields.io/badge/Auth-JWT_%26_Google_OAuth-4285F4?style=flat-square&logo=google&logoColor=white" alt="Auth" />
+  <img src="https://img.shields.io/badge/Stripe-Checkout_SDK-635BFF?style=flat-square&logo=stripe&logoColor=white" alt="Stripe" />
+  <img src="https://img.shields.io/badge/Groq-RAG_AI_Engine-F55036?style=flat-square" alt="Groq AI" />
+  <img src="https://img.shields.io/badge/Validation-Zod_%2B_Helmet-0D0D0D?style=flat-square" alt="Zod & Helmet" />
+</p>
 
 </div>
 

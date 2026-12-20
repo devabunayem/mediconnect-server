@@ -125,7 +125,18 @@ GROQ_API_KEY=gsk_...
 GROQ_MODEL=openai/gpt-oss-20b
 GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
 GOOGLE_CLIENT_SECRET=your-client-secret
+IMGBB_API_KEY=your-imgbb-api-key
 ```
+
+---
+
+## Demo Test Accounts
+
+| Role | Email | Password |
+| :--- | :--- | :--- |
+| **Admin** | `admin@mediconnect.com` | `Admin@1234` |
+| **Doctor / Operator** | `doctor@mediconnect.com` | `Doctor@1234` |
+| **Patient** | `patient@mediconnect.com` | `Patient@1234` |
 
 ---
 

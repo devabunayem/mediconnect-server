@@ -14,6 +14,7 @@ export const env = {
   groqModel: process.env.GROQ_MODEL || 'openai/gpt-oss-20b',
   googleClientId: process.env.GOOGLE_CLIENT_ID || '',
   googleClientSecret: process.env.GOOGLE_CLIENT_SECRET || '',
+  imgbbApiKey: process.env.IMGBB_API_KEY || '',
   clientUrl: process.env.CLIENT_URL || 'http://localhost:3000',
   adminEmail: process.env.ADMIN_EMAIL || 'admin@mediconnect.com',
   adminPassword: process.env.ADMIN_PASSWORD || 'Admin@1234',

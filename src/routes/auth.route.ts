@@ -264,6 +264,71 @@ authRouter.patch('/profile', authenticate, async (req: AuthenticatedRequest, res
 });
 
 authRouter.post(
+  '/upload-avatar',
+  authenticate,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const rawImage = typeof req.body?.image === 'string' ? req.body.image.trim() : '';
+    if (!rawImage) {
+      res.status(400).json({ success: false, message: 'Image data is required' });
+      return;
+    }
+
+    if (!env.imgbbApiKey) {
+      res.status(503).json({
+        success: false,
+        message: 'ImgBB API key is not configured on the server',
+      });
+      return;
+    }
+
+    const base64Payload = rawImage.includes('base64,')
+      ? rawImage.split('base64,')[1] || ''
+      : rawImage;
+
+    if (!base64Payload) {
+      res.status(400).json({ success: false, message: 'Invalid image payload' });
+      return;
+    }
+
+    try {
+      const form = new URLSearchParams();
+      form.append('image', base64Payload);
+
+      const response = await fetch(
+        `https://api.imgbb.com/1/upload?key=${encodeURIComponent(env.imgbbApiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: form.toString(),
+        }
+      );
+
+      const json = (await response.json()) as {
+        success?: boolean;
+        data?: { url?: string; display_url?: string };
+        error?: { message?: string };
+      };
+
+      const uploadedUrl = json.data?.display_url || json.data?.url;
+      if (!response.ok || !json.success || !uploadedUrl) {
+        res.status(502).json({
+          success: false,
+          message: json.error?.message || 'ImgBB upload failed',
+        });
+        return;
+      }
+
+      res.json({ success: true, url: uploadedUrl });
+    } catch {
+      res.status(502).json({
+        success: false,
+        message: 'Failed to connect to ImgBB upload service',
+      });
+    }
+  }
+);
+
+authRouter.post(
   '/wishlist/:doctorId',
   authenticate,
   async (req: AuthenticatedRequest, res: Response) => {

@@ -1,51 +1,130 @@
+<div align="center">
+
+<img src="https://raw.githubusercontent.com/devabunayem/mediconnect-client/main/public/images/mediconnect-mark.svg" alt="MediConnect Logo" width="72" height="72" />
+
 # MediConnect Server
 
-Backend API for **MediConnect** — a next-gen telehealth and specialist care booking platform.
+**REST API & real-time backend for the MediConnect telehealth platform**
 
-## Tech Stack
+*Express 5 + TypeScript + MongoDB Atlas powering JWT & Google OAuth authentication, collision-free slot booking, Asia/Dhaka past-slot enforcement, Stripe Checkout verification, analytics, and live MongoDB-grounded Groq AI chat.*
 
-- **Runtime:** Node.js + TypeScript
-- **Framework:** Express.js
-- **Database:** MongoDB Atlas (Mongoose)
-- **Authentication:** JWT (`jsonwebtoken`) with role-based access control (`patient`, `operator`, `admin`)
-- **Payments:** Stripe
+<p>
+  <img src="https://img.shields.io/badge/Node.js-20+-339933?style=for-the-badge&logo=nodedotjs&logoColor=white" alt="Node.js" />
+  <img src="https://img.shields.io/badge/Express-5-0D0D0D?style=for-the-badge&logo=express&logoColor=white" alt="Express 5" />
+  <img src="https://img.shields.io/badge/TypeScript-5-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript 5" />
+  <img src="https://img.shields.io/badge/MongoDB_Atlas-Mongoose-47A248?style=for-the-badge&logo=mongodb&logoColor=white" alt="MongoDB Atlas" />
+  <img src="https://img.shields.io/badge/Stripe-SDK-635BFF?style=for-the-badge&logo=stripe&logoColor=white" alt="Stripe" />
+  <img src="https://img.shields.io/badge/Groq-LLM_API-F55036?style=for-the-badge" alt="Groq LLM" />
+</p>
 
-## User Roles
+**[Client Repository](https://github.com/devabunayem/mediconnect-client)** · **[API Health Check](http://localhost:5000/api/v1/health)** · **[Report Issue](https://github.com/devabunayem/mediconnect-server/issues)**
 
-- `patient`: Books consultations, manages appointments, and completes payments.
-- `operator`: Doctors and clinics managing availability, consultations, and patient care.
-- `admin`: Platform-wide governance, verification, and system oversight.
+</div>
+
+---
+
+## Key Backend Capabilities
+
+- **Authentication & RBAC (`/api/v1/auth`):**
+  - `POST /register` — Zod-validated signup (`min 6 chars, uppercase + lowercase`), bcrypt hashing, role selection (`patient` / `operator`).
+  - `POST /login` — JWT issuance with suspended-account protection.
+  - `POST /google` — Real Google OAuth 2.0 ID-token verification via `google-auth-library`, automatic patient provisioning & avatar sync.
+  - `GET /me` & `PATCH /me` — Authenticated profile fetch & update.
+- **Specialists & Schedules (`/api/v1/doctors`, `/api/v1/slots`):**
+  - Multi-filter directory query (keyword, city, department, consultation mode, fee range, min rating, min experience, sort, pagination).
+  - Automatic **Asia/Dhaka (UTC+6)** past-slot filtering (`src/utils/time.ts`) — elapsed slots are auto-marked unavailable and blocked from booking.
+  - Operator slot CRUD (`POST`, `PATCH`, `DELETE`) with ownership checks, booked-slot edit guards, and overlap validation.
+- **Appointments & Collision Guard (`/api/v1/appointments`):**
+  - Double-booking prevention against existing confirmed appointments.
+  - Status workflow (`Pending → Confirmed → In-Progress → Completed / Cancelled`), inline prescriptions, and verified star ratings & feedback aggregation.
+- **Stripe Checkout Payments (`/api/v1/payments`):**
+  - `POST /create-checkout-session` — Real Stripe test-mode session creation.
+  - `GET /verify-session/:sessionId` — Immediate post-redirect verification & transaction ledger recording.
+  - `POST /mark-failed` & `POST /sync-pending` — Resilience fallback when redirects lag.
+- **Live MongoDB-Grounded AI Chat (`/api/v1/ai`):**
+  - `POST /chat` — Injects live active departments, approved doctors, fees, ratings, and upcoming open slots into the Groq LLM system prompt. Returns structured JSON (`reply`, `suggestedDoctorIds`, `department`, `urgency`) and hydrates real doctor records with open slot counts.
+  - `POST /triage` — Backward-compatible symptom triage endpoint.
+  - `GET /sessions`, `GET /sessions/:id`, `DELETE /sessions/:id` — Persistent account-specific `ChatSession` endpoints.
+- **Analytics & Admin Governance (`/api/v1/analytics`, `/api/v1/admin`):**
+  - Operator monthly volume, revenue, and ratings summary.
+  - Admin platform revenue, specialty breakdown, user counts, operator verification (`approved / rejected / suspended`), role assignment, and Stripe transaction audit.
+
+---
+
+## Core Architecture Challenges Solved
+
+1. **Timezone-Accurate Past-Slot Blocking (`src/utils/time.ts`):**
+   - Cloud hosts often run in UTC while clinics operate in **Asia/Dhaka (UTC+6)**. Using `Intl.DateTimeFormat` locked to `Asia/Dhaka`, elapsed morning slots are consistently excluded from AI recommendations, `openSlotsCount`, and booking requests.
+2. **Preventing AI Hallucinations:**
+   - The AI assistant receives compact, real-time MongoDB records with exact ObjectIds and validates every `suggestedDoctorId` against the live approved-doctor set before returning hydrated cards.
+3. **Express 5 + Strict TypeScript Compatibility:**
+   - Handled Express 5 `req.params` union typing (`string | string[]`), Mongoose document sanitization, and strict Zod request validation across every write route.
+4. **Payment State Resilience:**
+   - Paired instant checkout-session verification with an idempotent `/sync-pending` endpoint invoked on Patient Dashboard load, keeping MongoDB and Stripe aligned even in flaky sandbox redirect environments.
+
+---
 
 ## Project Structure
 
 ```text
 server/
 ├── src/
-│   ├── config/         # Environment & MongoDB Atlas connection
-│   ├── middlewares/    # JWT auth, role guards, error handling
-│   ├── models/         # Mongoose schemas
-│   ├── routes/         # API route modules
-│   ├── types/          # Shared TypeScript types
-│   ├── app.ts          # Express app configuration
-│   └── server.ts       # Server bootstrap
+│   ├── config/          # env.ts & MongoDB Atlas connection
+│   ├── middlewares/     # JWT authenticate, role authorize, error handlers
+│   ├── models/          # User, Department, Slot, Appointment, Transaction, ChatSession
+│   ├── routes/          # auth, doctors, slots, appointments, payments, ai, analytics, admin, contact, health
+│   ├── types/           # Shared TypeScript interfaces
+│   ├── utils/           # seed.ts (8 doctors + multi-day schedules) & time.ts (Asia/Dhaka helpers)
+│   ├── app.ts           # Express 5 app with Helmet, CORS, and route mounts
+│   └── server.ts        # Database bootstrap & HTTP listener
 ├── .env.example
 ├── package.json
 └── tsconfig.json
 ```
 
-## Getting Started
+---
 
-1. Install dependencies:
-   ```bash
-   npm install
-   ```
-2. Copy `.env.example` to `.env` and fill in your MongoDB Atlas URI, JWT secret, and Stripe keys.
-3. Start development server:
-   ```bash
-   npm run dev
-   ```
-4. Type-check and build:
-   ```bash
-   npm run typecheck
-   npm run build
-   ```
+## Environment Variables
+
+Copy `.env.example` to `.env` and fill in your values (never commit `.env`):
+
+```env
+PORT=5000
+NODE_ENV=development
+MONGODB_URI=mongodb+srv://<user>:<password>@cluster0.mongodb.net/mediconnect
+JWT_SECRET=your-strong-random-secret
+JWT_EXPIRES_IN=7d
+CLIENT_URL=http://localhost:3000
+ADMIN_EMAIL=admin@mediconnect.com
+ADMIN_PASSWORD=your-admin-password
+STRIPE_SECRET_KEY=sk_test_...
+GROQ_API_KEY=gsk_...
+GROQ_MODEL=openai/gpt-oss-20b
+GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=your-client-secret
+```
+
+---
+
+## Getting Started Locally
+
+```bash
+# 1. Install dependencies
+npm install
+
+# 2. Seed initial departments, admin, 8 verified doctors & schedules
+npm run seed
+
+# 3. Start development server
+npm run dev
+
+# 4. Build TypeScript for production
+npm run build
+npm start
+```
+
+---
+
+<div align="center">
+  <sub>Backend API for <a href="https://github.com/devabunayem/mediconnect-client">MediConnect</a> · Built by <a href="https://github.com/devabunayem">Abu Nayem</a></sub>
+</div>

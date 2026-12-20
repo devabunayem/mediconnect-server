@@ -2,12 +2,13 @@ import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { env } from '../config/env.js';
 import { Department } from '../models/department.model.js';
+import { Slot } from '../models/slot.model.js';
 import { User } from '../models/user.model.js';
 
 export const aiRouter = Router();
 
 const triageSchema = z.object({
-  message: z.string().trim().min(2, 'Please describe your symptoms or question'),
+  message: z.string().trim().min(1, 'Please enter a message'),
   history: z
     .array(
       z.object({
@@ -15,7 +16,7 @@ const triageSchema = z.object({
         content: z.string(),
       })
     )
-    .max(8)
+    .max(16)
     .optional(),
 });
 
@@ -26,19 +27,39 @@ interface ParsedTriage {
   nextSteps: string[];
 }
 
-function parseJsonResponse(raw: string, allowedDepartments: string[]): ParsedTriage {
+interface ParsedChat {
+  reply: string;
+  suggestedDoctorIds: string[];
+  department: string | null;
+  urgency: 'None' | 'Routine' | 'Soon' | 'Emergency';
+}
+
+interface SlotSummary {
+  openSlotsCount: number;
+  availableModes: string[];
+  nextSlot: {
+    date: string;
+    startTime: string;
+    endTime: string;
+    mode: string;
+  } | null;
+}
+
+function extractJsonObject(raw: string): string {
   const cleaned = raw
     .trim()
     .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
     .replace(/```$/i, '')
     .trim();
 
   const jsonStart = cleaned.indexOf('{');
   const jsonEnd = cleaned.lastIndexOf('}');
-  const slice =
-    jsonStart >= 0 && jsonEnd > jsonStart ? cleaned.slice(jsonStart, jsonEnd + 1) : cleaned;
+  return jsonStart >= 0 && jsonEnd > jsonStart ? cleaned.slice(jsonStart, jsonEnd + 1) : cleaned;
+}
 
-  const parsed = JSON.parse(slice) as Partial<ParsedTriage>;
+function parseTriageJsonResponse(raw: string, allowedDepartments: string[]): ParsedTriage {
+  const parsed = JSON.parse(extractJsonObject(raw)) as Partial<ParsedTriage>;
   const matchedDept =
     allowedDepartments.find(
       (d) => d.toLowerCase() === String(parsed.department || '').trim().toLowerCase()
@@ -64,9 +85,254 @@ function parseJsonResponse(raw: string, allowedDepartments: string[]): ParsedTri
   };
 }
 
+function parseChatJsonResponse(
+  raw: string,
+  validDoctorIds: Set<string>,
+  allowedDepartments: string[]
+): ParsedChat {
+  const parsed = JSON.parse(extractJsonObject(raw)) as Partial<ParsedChat>;
+
+  const reply =
+    typeof parsed.reply === 'string' && parsed.reply.trim()
+      ? parsed.reply.trim()
+      : 'I am here to help you with health guidance or finding the right verified doctor on MediConnect. Could you tell me a bit more?';
+
+  const suggestedDoctorIds = Array.isArray(parsed.suggestedDoctorIds)
+    ? Array.from(
+        new Set(
+          parsed.suggestedDoctorIds
+            .map((id) => String(id).trim())
+            .filter((id) => validDoctorIds.has(id))
+        )
+      ).slice(0, 3)
+    : [];
+
+  const rawDept = typeof parsed.department === 'string' ? parsed.department.trim() : '';
+  const matchedDept = rawDept
+    ? allowedDepartments.find((d) => d.toLowerCase() === rawDept.toLowerCase()) || null
+    : null;
+
+  const urgency: ParsedChat['urgency'] =
+    parsed.urgency === 'Emergency' ||
+    parsed.urgency === 'Soon' ||
+    parsed.urgency === 'Routine'
+      ? parsed.urgency
+      : 'None';
+
+  return {
+    reply,
+    suggestedDoctorIds,
+    department: matchedDept,
+    urgency,
+  };
+}
+
+async function getLiveDoctorSlotMap(doctorIds: string[]): Promise<Map<string, SlotSummary>> {
+  const today = new Date().toISOString().slice(0, 10);
+  const openSlots = await Slot.find({
+    doctorId: { $in: doctorIds },
+    isBooked: false,
+    date: { $gte: today },
+  })
+    .sort({ date: 1, startTime: 1 })
+    .select('doctorId date startTime endTime mode')
+    .lean();
+
+  const map = new Map<string, SlotSummary>();
+  for (const slot of openSlots) {
+    const key = String(slot.doctorId);
+    const existing = map.get(key) || {
+      openSlotsCount: 0,
+      availableModes: [],
+      nextSlot: null,
+    };
+    existing.openSlotsCount += 1;
+    if (!existing.availableModes.includes(slot.mode)) {
+      existing.availableModes.push(slot.mode);
+    }
+    if (!existing.nextSlot) {
+      existing.nextSlot = {
+        date: slot.date,
+        startTime: slot.startTime,
+        endTime: slot.endTime,
+        mode: slot.mode,
+      };
+    }
+    map.set(key, existing);
+  }
+  return map;
+}
+
+/**
+ * POST /api/v1/ai/chat
+ * Conversational RAG AI Chatbot grounded in live MediConnect MongoDB data
+ * (departments, verified doctors, fees, ratings, clinics, and open slot availability).
+ */
+aiRouter.post('/chat', async (req: Request, res: Response) => {
+  const parsed = triageSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      success: false,
+      message: parsed.error.issues[0]?.message || 'Validation error',
+    });
+    return;
+  }
+
+  if (!env.groqApiKey) {
+    res.status(503).json({
+      success: false,
+      message: 'AI Assistant is not configured on the server',
+    });
+    return;
+  }
+
+  const [departments, doctors] = await Promise.all([
+    Department.find({ isActive: true }).select('name description').lean(),
+    User.find({ role: 'operator', verificationStatus: 'approved' })
+      .select('-passwordHash -savedSpecialists')
+      .sort({ averageRating: -1, totalReviews: -1 })
+      .lean(),
+  ]);
+
+  const allowedDepartments =
+    departments.length > 0
+      ? departments.map((d) => d.name)
+      : ['Cardiology', 'Neurology', 'Pediatrics', 'Dermatology', 'Orthopedics', 'General Medicine'];
+
+  const doctorIds = doctors.map((d) => String(d._id));
+  const validDoctorIds = new Set(doctorIds);
+  const slotMap = await getLiveDoctorSlotMap(doctorIds);
+
+  const doctorDirectory = doctors.map((doc) => {
+    const id = String(doc._id);
+    const slotInfo = slotMap.get(id);
+    const modes = slotInfo?.availableModes.length ? slotInfo.availableModes.join(' / ') : 'On request';
+    const next = slotInfo?.nextSlot
+      ? `${slotInfo.nextSlot.date} ${slotInfo.nextSlot.startTime} (${slotInfo.nextSlot.mode})`
+      : 'No open slots right now';
+    return `- id="${id}" | ${doc.name} | Dept: ${doc.department || 'General'} | Qualifications: ${doc.qualifications || 'Specialist'} | Exp: ${doc.experienceYears ?? 0} yrs | Clinic: ${doc.clinicAffiliation || 'MediConnect'} | City: ${doc.location || 'Dhaka'} | Fee: $${doc.consultationFee ?? 0} | Rating: ${doc.averageRating ?? 0}/5 (${doc.totalReviews ?? 0} reviews) | Open Slots: ${slotInfo?.openSlotsCount ?? 0} (${modes}) | Next: ${next}`;
+  });
+
+  const deptSummary = departments.length
+    ? departments.map((d) => `- ${d.name}${d.description ? `: ${d.description}` : ''}`).join('\n')
+    : allowedDepartments.map((name) => `- ${name}`).join('\n');
+
+  const systemPrompt = `You are MediConnect AI, a warm, intelligent, conversational healthcare assistant built into the MediConnect telehealth platform (NOT a licensed doctor).
+
+ABOUT MEDICONNECT:
+- Next-gen telehealth & specialist booking platform connecting patients with verified doctors & clinics in Bangladesh.
+- Supports both Online Video and In-Person clinic consultations, real-time slot booking, instant Stripe Checkout payment, and downloadable PDF invoices.
+- Emergency helpline in Bangladesh: 999.
+
+LIVE DEPARTMENTS IN DATABASE:
+${deptSummary}
+
+LIVE VERIFIED DOCTORS IN DATABASE (STRICT GROUNDING — ONLY recommend doctors from this exact list using their exact id):
+${doctorDirectory.length > 0 ? doctorDirectory.join('\n') : 'No verified doctors currently listed.'}
+
+CONVERSATION RULES:
+1. Talk naturally, warmly, and clearly — like a smart personal assistant in a real chat. Remember context from earlier messages.
+2. ALWAYS reply in the exact same language/style the user uses:
+   - Bengali script (বাংলা) -> respond in natural Bengali.
+   - Banglish (Romanized Bengali, e.g., "amar matha betha", "kemon acho") -> respond in friendly Banglish.
+   - English -> respond in clear English.
+3. For casual greetings, small talk, "thanks", or general platform questions (like "how do I book?" or "how does payment work?"), respond naturally and set "suggestedDoctorIds": [] and "urgency": "None". Do NOT push doctor cards when not relevant.
+4. When the user describes symptoms, asks for a specialist, compares doctors/fees/cities/availability, or asks who to see:
+   - Give concise, empathetic, practical guidance (no definitive diagnosis!).
+   - Recommend 1 to 3 best-matching doctors ONLY from the live list above via their exact "id" in "suggestedDoctorIds".
+   - Do NOT dump a huge markdown list of full doctor profiles inside "reply" because the UI will automatically render rich interactive photo cards for every id in "suggestedDoctorIds". Just briefly mention why they fit!
+   - When helpful, ask 1 short follow-up question (e.g., how long symptoms lasted, preferred Online vs In-Person, or budget/city).
+5. SAFETY: If the user mentions red-flag emergency symptoms (severe chest pain, difficulty breathing, stroke signs, unconsciousness, severe bleeding), set "urgency": "Emergency" and clearly advise calling 999 / visiting the nearest ER immediately.
+
+RESPONSE FORMAT:
+Respond ONLY with a valid JSON object (no markdown code fences, no text outside the JSON):
+{
+  "reply": "Your natural conversational reply here",
+  "suggestedDoctorIds": ["exact_id_from_list_or_empty"],
+  "department": "One exact department name or null",
+  "urgency": "None" | "Routine" | "Soon" | "Emergency"
+}`;
+
+  const messages = [
+    { role: 'system', content: systemPrompt },
+    ...(parsed.data.history || []).map((m) => ({
+      role: m.role,
+      content: m.content.slice(0, 700),
+    })),
+    { role: 'user', content: parsed.data.message },
+  ];
+
+  const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${env.groqApiKey}`,
+    },
+    body: JSON.stringify({
+      model: env.groqModel,
+      messages,
+      temperature: 0.45,
+      max_tokens: 700,
+    }),
+  });
+
+  if (!groqRes.ok) {
+    const errText = await groqRes.text().catch(() => '');
+    res.status(502).json({
+      success: false,
+      message: 'AI service temporarily unavailable',
+      detail: env.nodeEnv === 'development' ? errText.slice(0, 200) : undefined,
+    });
+    return;
+  }
+
+  const groqData = (await groqRes.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const rawContent = groqData.choices?.[0]?.message?.content || '';
+
+  let chat: ParsedChat;
+  try {
+    chat = parseChatJsonResponse(rawContent, validDoctorIds, allowedDepartments);
+  } catch {
+    chat = {
+      reply:
+        rawContent.trim() ||
+        'I am here to help! Tell me your symptoms or which specialist you are looking for.',
+      suggestedDoctorIds: [],
+      department: null,
+      urgency: 'None',
+    };
+  }
+
+  const doctorById = new Map(doctors.map((d) => [String(d._id), d]));
+  const matchedDoctors = chat.suggestedDoctorIds
+    .map((id) => {
+      const doc = doctorById.get(id);
+      if (!doc) return null;
+      const slotInfo = slotMap.get(id);
+      return {
+        ...doc,
+        openSlotsCount: slotInfo?.openSlotsCount ?? 0,
+        availableModes: slotInfo?.availableModes ?? [],
+        nextSlot: slotInfo?.nextSlot ?? null,
+      };
+    })
+    .filter((d): d is NonNullable<typeof d> => d !== null);
+
+  res.json({
+    success: true,
+    reply: chat.reply,
+    department: chat.department,
+    urgency: chat.urgency,
+    doctors: matchedDoctors,
+    model: env.groqModel,
+  });
+});
+
 /**
  * POST /api/v1/ai/triage
- * Powered by Groq LLM (OpenAI-compatible endpoint) + real MongoDB specialist matching.
+ * Legacy structured triage endpoint (kept for backward compatibility).
  */
 aiRouter.post('/triage', async (req: Request, res: Response) => {
   const parsed = triageSchema.safeParse(req.body);
@@ -148,7 +414,7 @@ Analyze the patient's symptoms and respond ONLY with a valid JSON object (no mar
 
   let triage: ParsedTriage;
   try {
-    triage = parseJsonResponse(rawContent, allowedDepartments);
+    triage = parseTriageJsonResponse(rawContent, allowedDepartments);
   } catch {
     triage = {
       department: 'General Medicine',

@@ -1,14 +1,30 @@
 import { Router, type Request, type Response } from 'express';
+import jwt from 'jsonwebtoken';
+import mongoose from 'mongoose';
 import { z } from 'zod';
 import { env } from '../config/env.js';
+import {
+  authenticate,
+  type AuthenticatedRequest,
+} from '../middlewares/auth.middleware.js';
+import { ChatSession } from '../models/chat-session.model.js';
 import { Department } from '../models/department.model.js';
 import { Slot } from '../models/slot.model.js';
 import { User } from '../models/user.model.js';
+import type { JwtPayload } from '../types/user.types.js';
 
 export const aiRouter = Router();
 
+const attachmentSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  size: z.number().nonnegative(),
+});
+
 const triageSchema = z.object({
   message: z.string().trim().min(1, 'Please enter a message'),
+  sessionId: z.string().optional(),
+  attachments: z.array(attachmentSchema).max(6).optional(),
   history: z
     .array(
       z.object({
@@ -19,6 +35,23 @@ const triageSchema = z.object({
     .max(16)
     .optional(),
 });
+
+function getOptionalUserId(req: Request): string | null {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  try {
+    const decoded = jwt.verify(authHeader.slice(7), env.jwtSecret) as JwtPayload;
+    return decoded.userId || null;
+  } catch {
+    return null;
+  }
+}
+
+function buildSessionTitle(message: string): string {
+  const clean = message.replace(/\s+/g, ' ').trim();
+  if (!clean) return 'New Consultation Chat';
+  return clean.length > 52 ? `${clean.slice(0, 49)}...` : clean;
+}
 
 interface ParsedTriage {
   department: string;
@@ -320,14 +353,188 @@ Respond ONLY with a valid JSON object (no markdown code fences, no text outside 
     })
     .filter((d): d is NonNullable<typeof d> => d !== null);
 
+  let sessionId: string | null = null;
+  let sessionTitle: string | null = null;
+  const userId = getOptionalUserId(req);
+
+  if (userId && mongoose.isValidObjectId(userId)) {
+    const now = Date.now();
+    const userMsgEntry = {
+      id: `u-${now}`,
+      role: 'user' as const,
+      text: parsed.data.message,
+      attachments: parsed.data.attachments || [],
+      department: null,
+      urgency: 'None' as const,
+      doctorIds: [],
+      stopped: false,
+      createdAt: new Date(now),
+    };
+    const assistantMsgEntry = {
+      id: `a-${now + 1}`,
+      role: 'assistant' as const,
+      text: chat.reply,
+      attachments: [],
+      department: chat.department,
+      urgency: chat.urgency,
+      doctorIds: matchedDoctors.map((d) => new mongoose.Types.ObjectId(String(d._id))),
+      stopped: false,
+      createdAt: new Date(now + 1),
+    };
+
+    const existingSession =
+      parsed.data.sessionId && mongoose.isValidObjectId(parsed.data.sessionId)
+        ? await ChatSession.findOne({ _id: parsed.data.sessionId, userId })
+        : null;
+
+    if (existingSession) {
+      existingSession.messages.push(userMsgEntry, assistantMsgEntry);
+      await existingSession.save();
+      sessionId = String(existingSession._id);
+      sessionTitle = existingSession.title;
+    } else {
+      const created = await ChatSession.create({
+        userId,
+        title: buildSessionTitle(parsed.data.message),
+        messages: [userMsgEntry, assistantMsgEntry],
+      });
+      sessionId = String(created._id);
+      sessionTitle = created.title;
+    }
+  }
+
   res.json({
     success: true,
+    sessionId,
+    sessionTitle,
     reply: chat.reply,
     department: chat.department,
     urgency: chat.urgency,
     doctors: matchedDoctors,
     model: env.groqModel,
   });
+});
+
+/**
+ * GET /api/v1/ai/sessions
+ * Returns chat history list for the authenticated user.
+ */
+aiRouter.get('/sessions', authenticate, async (req: AuthenticatedRequest, res: Response) => {
+  const userId = req.user!.userId;
+  const sessions = await ChatSession.find({ userId })
+    .sort({ updatedAt: -1 })
+    .select('title updatedAt createdAt messages')
+    .limit(50)
+    .lean();
+
+  res.json({
+    success: true,
+    sessions: sessions.map((s) => ({
+      _id: String(s._id),
+      title: s.title,
+      messageCount: s.messages?.length ?? 0,
+      updatedAt: s.updatedAt,
+      createdAt: s.createdAt,
+    })),
+  });
+});
+
+/**
+ * GET /api/v1/ai/sessions/:id
+ * Returns one chat session belonging to the authenticated user, with hydrated doctor cards.
+ */
+aiRouter.get('/sessions/:id', authenticate, async (req: AuthenticatedRequest, res: Response) => {
+  const rawId = req.params.id;
+  const id = Array.isArray(rawId) ? rawId[0] : rawId;
+  if (!id || !mongoose.isValidObjectId(id)) {
+    res.status(400).json({ success: false, message: 'Invalid session ID' });
+    return;
+  }
+
+  const session = await ChatSession.findOne({ _id: id, userId: req.user!.userId }).lean();
+  if (!session) {
+    res.status(404).json({ success: false, message: 'Chat session not found' });
+    return;
+  }
+
+  const allDoctorIds = Array.from(
+    new Set(
+      (session.messages || []).flatMap((m) =>
+        (m.doctorIds || []).map((docId) => String(docId))
+      )
+    )
+  );
+
+  let doctorMap = new Map<string, Record<string, unknown>>();
+  if (allDoctorIds.length > 0) {
+    const [docs, slotMap] = await Promise.all([
+      User.find({ _id: { $in: allDoctorIds } })
+        .select('-passwordHash -savedSpecialists')
+        .lean(),
+      getLiveDoctorSlotMap(allDoctorIds),
+    ]);
+    doctorMap = new Map(
+      docs.map((doc) => {
+        const docId = String(doc._id);
+        const slotInfo = slotMap.get(docId);
+        return [
+          docId,
+          {
+            ...doc,
+            openSlotsCount: slotInfo?.openSlotsCount ?? 0,
+            availableModes: slotInfo?.availableModes ?? [],
+            nextSlot: slotInfo?.nextSlot ?? null,
+          },
+        ];
+      })
+    );
+  }
+
+  res.json({
+    success: true,
+    session: {
+      _id: String(session._id),
+      title: session.title,
+      updatedAt: session.updatedAt,
+      messages: (session.messages || []).map((m) => ({
+        id: m.id,
+        role: m.role,
+        text: m.text,
+        attachments: m.attachments || [],
+        stopped: Boolean(m.stopped),
+        department: m.department || null,
+        urgency: m.urgency || 'None',
+        doctors: (m.doctorIds || [])
+          .map((docId) => doctorMap.get(String(docId)))
+          .filter(Boolean),
+      })),
+    },
+  });
+});
+
+/**
+ * DELETE /api/v1/ai/sessions/:id
+ * Deletes a chat session owned by the authenticated user.
+ */
+aiRouter.delete('/sessions/:id', authenticate, async (req: AuthenticatedRequest, res: Response) => {
+  const rawId = req.params.id;
+  const id = Array.isArray(rawId) ? rawId[0] : rawId;
+  if (!id || !mongoose.isValidObjectId(id)) {
+    res.status(400).json({ success: false, message: 'Invalid session ID' });
+    return;
+  }
+
+  const deleted = await ChatSession.findOneAndDelete({
+    _id: id,
+    userId: req.user!.userId,
+  });
+
+  if (!deleted) {
+    res.status(404).json({ success: false, message: 'Chat session not found' });
+    return;
+  }
+
+  res.json({ success: true, message: 'Chat deleted' });
 });
 
 /**

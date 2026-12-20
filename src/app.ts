@@ -10,6 +10,7 @@ import { authRouter } from './routes/auth.route.js';
 import { contactRouter } from './routes/contact.route.js';
 import { doctorsRouter } from './routes/doctors.route.js';
 import { healthRouter } from './routes/health.route.js';
+import { paymentsRouter } from './routes/payments.route.js';
 import { slotsRouter } from './routes/slots.route.js';
 
 export const app = express();
@@ -36,6 +37,7 @@ app.use('/api/v1/auth', authRouter);
 app.use('/api/v1', doctorsRouter);
 app.use('/api/v1/slots', slotsRouter);
 app.use('/api/v1/appointments', appointmentsRouter);
+app.use('/api/v1/payments', paymentsRouter);
 app.use('/api/v1/analytics', analyticsRouter);
 app.use('/api/v1/admin', adminRouter);
 app.use('/api/v1/contact', contactRouter);

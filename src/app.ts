@@ -4,6 +4,7 @@ import helmet from 'helmet';
 import { env } from './config/env.js';
 import { errorHandler, notFoundHandler } from './middlewares/error.middleware.js';
 import { adminRouter } from './routes/admin.route.js';
+import { aiRouter } from './routes/ai.route.js';
 import { analyticsRouter } from './routes/analytics.route.js';
 import { appointmentsRouter } from './routes/appointments.route.js';
 import { authRouter } from './routes/auth.route.js';
@@ -40,6 +41,7 @@ app.use('/api/v1/appointments', appointmentsRouter);
 app.use('/api/v1/payments', paymentsRouter);
 app.use('/api/v1/analytics', analyticsRouter);
 app.use('/api/v1/admin', adminRouter);
+app.use('/api/v1/ai', aiRouter);
 app.use('/api/v1/contact', contactRouter);
 
 app.use(notFoundHandler);

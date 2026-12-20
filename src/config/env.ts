@@ -10,6 +10,8 @@ export const env = {
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
   stripeSecretKey: process.env.STRIPE_SECRET_KEY || '',
   stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET || '',
+  groqApiKey: process.env.GROQ_API_KEY || '',
+  groqModel: process.env.GROQ_MODEL || 'openai/gpt-oss-20b',
   clientUrl: process.env.CLIENT_URL || 'http://localhost:3000',
   adminEmail: process.env.ADMIN_EMAIL || 'admin@mediconnect.com',
   adminPassword: process.env.ADMIN_PASSWORD || 'Admin@1234',

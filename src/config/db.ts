@@ -1,8 +1,11 @@
 import mongoose from 'mongoose';
 import { env } from './env.js';
 
+let connectionPromise: Promise<typeof mongoose> | null = null;
+
 /**
- * Connects to MongoDB Atlas using the configured connection URI.
+ * Connects to MongoDB Atlas using a cached promise so serverless invocations
+ * reuse the existing connection instead of reconnecting on every request.
  */
 export async function connectDatabase(): Promise<void> {
   if (!env.mongodbUri) {
@@ -10,11 +13,16 @@ export async function connectDatabase(): Promise<void> {
     return;
   }
 
-  try {
-    await mongoose.connect(env.mongodbUri);
-    console.log('Connected to MongoDB Atlas');
-  } catch (error) {
-    console.error('MongoDB connection error:', error);
-    process.exit(1);
+  if (mongoose.connection.readyState === 1) {
+    return;
   }
+
+  if (!connectionPromise) {
+    connectionPromise = mongoose.connect(env.mongodbUri).catch((error) => {
+      connectionPromise = null;
+      throw error;
+    });
+  }
+
+  await connectionPromise;
 }

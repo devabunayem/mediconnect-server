@@ -1,5 +1,7 @@
 import bcrypt from 'bcryptjs';
+import crypto from 'crypto';
 import { Router, type Response } from 'express';
+import { OAuth2Client } from 'google-auth-library';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import { env } from '../config/env.js';
@@ -33,6 +35,12 @@ const loginSchema = z.object({
   email: z.string().email('Invalid email address'),
   password: z.string().min(1, 'Password is required'),
 });
+
+const googleAuthSchema = z.object({
+  credential: z.string().min(10, 'Google ID token is required'),
+});
+
+const googleClient = new OAuth2Client();
 
 const profileUpdateSchema = z.object({
   name: z.string().min(2).optional(),
@@ -102,6 +110,82 @@ authRouter.post('/register', async (req, res: Response) => {
   res.status(201).json({
     success: true,
     message: 'Registration successful',
+    token,
+    user: sanitizeUser(user),
+  });
+});
+
+authRouter.post('/google', async (req, res: Response) => {
+  const parsed = googleAuthSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      success: false,
+      message: parsed.error.issues[0]?.message || 'Google credential is required',
+    });
+    return;
+  }
+
+  if (!env.googleClientId) {
+    res.status(503).json({
+      success: false,
+      message: 'Google OAuth is not configured on the server',
+    });
+    return;
+  }
+
+  let payload;
+  try {
+    const ticket = await googleClient.verifyIdToken({
+      idToken: parsed.data.credential,
+      audience: env.googleClientId,
+    });
+    payload = ticket.getPayload();
+  } catch {
+    res.status(401).json({
+      success: false,
+      message: 'Invalid or expired Google sign-in token',
+    });
+    return;
+  }
+
+  if (!payload?.email) {
+    res.status(400).json({
+      success: false,
+      message: 'Google account email is missing',
+    });
+    return;
+  }
+
+  const email = payload.email.toLowerCase();
+  let user = await User.findOne({ email });
+
+  if (user) {
+    if (user.verificationStatus === 'suspended') {
+      res.status(403).json({ success: false, message: 'Account is suspended' });
+      return;
+    }
+    if (!user.profileImage && payload.picture) {
+      user.profileImage = payload.picture;
+      await user.save();
+    }
+  } else {
+    const randomPassword = crypto.randomBytes(24).toString('hex');
+    const passwordHash = await bcrypt.hash(randomPassword, 10);
+    user = await User.create({
+      name: payload.name || email.split('@')[0] || 'Patient',
+      email,
+      passwordHash,
+      role: 'patient',
+      profileImage: payload.picture || undefined,
+      verificationStatus: 'approved',
+      isVerified: true,
+    });
+  }
+
+  const token = signToken(user);
+  res.json({
+    success: true,
+    message: 'Signed in with Google',
     token,
     user: sanitizeUser(user),
   });

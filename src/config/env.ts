@@ -12,6 +12,8 @@ export const env = {
   stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET || '',
   groqApiKey: process.env.GROQ_API_KEY || '',
   groqModel: process.env.GROQ_MODEL || 'openai/gpt-oss-20b',
+  googleClientId: process.env.GOOGLE_CLIENT_ID || '',
+  googleClientSecret: process.env.GOOGLE_CLIENT_SECRET || '',
   clientUrl: process.env.CLIENT_URL || 'http://localhost:3000',
   adminEmail: process.env.ADMIN_EMAIL || 'admin@mediconnect.com',
   adminPassword: process.env.ADMIN_PASSWORD || 'Admin@1234',

@@ -13,14 +13,17 @@
 <br />
 
 <p>
-  <a href="https://mediconnect-client.vercel.app">
+  <a href="https://mediconnect-client-five.vercel.app">
     <img src="https://img.shields.io/badge/LIVE_SITE-MEDICONNECT--CLIENT-1256D8?style=for-the-badge&logo=vercel&logoColor=white" alt="Live Site" />
   </a>
-  <a href="https://github.com/devabunayem/mediconnect-server">
-    <img src="https://img.shields.io/badge/SERVER_REPO-GITHUB-0D0D0D?style=for-the-badge&logo=github&logoColor=white" alt="Server Repo" />
+  <a href="https://mediconnect-server-kappa.vercel.app/api/v1/health">
+    <img src="https://img.shields.io/badge/LIVE_API-MEDICONNECT--SERVER-0D0D0D?style=for-the-badge&logo=express&logoColor=white" alt="Live API" />
   </a>
 </p>
 <p>
+  <a href="https://github.com/devabunayem/mediconnect-server">
+    <img src="https://img.shields.io/badge/SERVER_REPO-GITHUB-0D0D0D?style=for-the-badge&logo=github&logoColor=white" alt="Server Repo" />
+  </a>
   <a href="https://github.com/devabunayem/mediconnect-client">
     <img src="https://img.shields.io/badge/CLIENT_REPO-GITHUB-0B2F7A?style=for-the-badge&logo=github&logoColor=white" alt="Client Repo" />
   </a>

@@ -12,6 +12,7 @@ import { Department } from '../models/department.model.js';
 import { Slot } from '../models/slot.model.js';
 import { User } from '../models/user.model.js';
 import type { JwtPayload } from '../types/user.types.js';
+import { getDhakaNow, isSlotInPast } from '../utils/time.js';
 
 export const aiRouter = Router();
 
@@ -161,7 +162,7 @@ function parseChatJsonResponse(
 }
 
 async function getLiveDoctorSlotMap(doctorIds: string[]): Promise<Map<string, SlotSummary>> {
-  const today = new Date().toISOString().slice(0, 10);
+  const { date: today } = getDhakaNow();
   const openSlots = await Slot.find({
     doctorId: { $in: doctorIds },
     isBooked: false,
@@ -173,6 +174,9 @@ async function getLiveDoctorSlotMap(doctorIds: string[]): Promise<Map<string, Sl
 
   const map = new Map<string, SlotSummary>();
   for (const slot of openSlots) {
+    // Exclude slots whose startTime has already passed today in Asia/Dhaka time
+    if (isSlotInPast(slot.date, slot.startTime)) continue;
+
     const key = String(slot.doctorId);
     const existing = map.get(key) || {
       openSlotsCount: 0,
@@ -250,7 +254,11 @@ aiRouter.post('/chat', async (req: Request, res: Response) => {
     ? departments.map((d) => `- ${d.name}${d.description ? `: ${d.description}` : ''}`).join('\n')
     : allowedDepartments.map((name) => `- ${name}`).join('\n');
 
+  const dhakaNow = getDhakaNow();
   const systemPrompt = `You are MediConnect AI, a warm, intelligent, conversational healthcare assistant built into the MediConnect telehealth platform (NOT a licensed doctor).
+
+CURRENT DATE & TIME: ${dhakaNow.readable}
+(CRITICAL: ONLY quote future slots from the live list below — never suggest any date/time that has already passed.)
 
 ABOUT MEDICONNECT:
 - Next-gen telehealth & specialist booking platform connecting patients with verified doctors & clinics in Bangladesh.

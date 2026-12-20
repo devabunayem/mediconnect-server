@@ -8,6 +8,7 @@ import {
 import { Appointment } from '../models/appointment.model.js';
 import { Slot } from '../models/slot.model.js';
 import { User } from '../models/user.model.js';
+import { isSlotInPast } from '../utils/time.js';
 
 export const appointmentsRouter = Router();
 
@@ -71,6 +72,14 @@ appointmentsRouter.post(
       res.status(409).json({
         success: false,
         message: 'This consultation slot is already booked',
+      });
+      return;
+    }
+
+    if (isSlotInPast(slot.date, slot.startTime)) {
+      res.status(400).json({
+        success: false,
+        message: 'This time slot has already passed. Please choose an upcoming slot.',
       });
       return;
     }

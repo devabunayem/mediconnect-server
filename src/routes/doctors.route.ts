@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from 'express';
 import { Department } from '../models/department.model.js';
 import { Slot } from '../models/slot.model.js';
 import { User } from '../models/user.model.js';
+import { getDhakaNow, isSlotInPast } from '../utils/time.js';
 
 export const doctorsRouter = Router();
 
@@ -116,37 +117,40 @@ doctorsRouter.get('/doctors', async (req: Request, res: Response) => {
   ]);
 
   const doctorIds = doctors.map((doc) => doc._id);
-  const slotSummaries =
+  const { date: today } = getDhakaNow();
+  const upcomingOpenSlots =
     doctorIds.length > 0
-      ? await Slot.aggregate<{
-          _id: unknown;
-          openSlotsCount: number;
-          availableModes: string[];
-          nextSlotDate: string;
-        }>([
-          { $match: { doctorId: { $in: doctorIds }, isBooked: false } },
-          { $sort: { date: 1, startTime: 1 } },
-          {
-            $group: {
-              _id: '$doctorId',
-              openSlotsCount: { $sum: 1 },
-              availableModes: { $addToSet: '$mode' },
-              nextSlotDate: { $first: '$date' },
-            },
-          },
-        ])
+      ? await Slot.find({
+          doctorId: { $in: doctorIds },
+          isBooked: false,
+          date: { $gte: today },
+        })
+          .sort({ date: 1, startTime: 1 })
+          .select('doctorId date startTime mode')
+          .lean()
       : [];
 
-  const slotMap = new Map(
-    slotSummaries.map((entry) => [
-      String(entry._id),
-      {
-        openSlotsCount: entry.openSlotsCount,
-        availableModes: entry.availableModes,
-        nextSlotDate: entry.nextSlotDate,
-      },
-    ])
-  );
+  const slotMap = new Map<
+    string,
+    { openSlotsCount: number; availableModes: string[]; nextSlotDate: string | null }
+  >();
+  for (const s of upcomingOpenSlots) {
+    if (isSlotInPast(s.date, s.startTime)) continue;
+    const key = String(s.doctorId);
+    const entry = slotMap.get(key) || {
+      openSlotsCount: 0,
+      availableModes: [],
+      nextSlotDate: null,
+    };
+    entry.openSlotsCount += 1;
+    if (!entry.availableModes.includes(s.mode)) {
+      entry.availableModes.push(s.mode);
+    }
+    if (!entry.nextSlotDate) {
+      entry.nextSlotDate = s.date;
+    }
+    slotMap.set(key, entry);
+  }
 
   const enrichedDoctors = doctors.map((doc) => {
     const slotInfo = slotMap.get(String(doc._id));
@@ -181,9 +185,21 @@ doctorsRouter.get('/doctors/:id', async (req: Request, res: Response) => {
     return;
   }
 
-  const slots = await Slot.find({
+  const rawSlots = await Slot.find({
     doctorId: doctor._id,
-  }).sort({ date: 1, startTime: 1 });
+  })
+    .sort({ date: 1, startTime: 1 })
+    .lean();
+
+  // Auto-mark past slots as unavailable/booked so patients cannot book elapsed times
+  const slots = rawSlots.map((slot) => {
+    const expired = isSlotInPast(slot.date, slot.startTime);
+    return {
+      ...slot,
+      isBooked: slot.isBooked || expired,
+      isPast: expired,
+    };
+  });
 
   res.json({ success: true, doctor, slots });
 });

@@ -90,6 +90,93 @@ slotsRouter.post(
   }
 );
 
+const updateSlotSchema = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be YYYY-MM-DD').optional(),
+  startTime: z.string().regex(/^\d{2}:\d{2}$/, 'Start time must be HH:mm').optional(),
+  endTime: z.string().regex(/^\d{2}:\d{2}$/, 'End time must be HH:mm').optional(),
+  consultationFee: z.number().nonnegative().optional(),
+  mode: z.enum(['In-Person', 'Online']).optional(),
+});
+
+slotsRouter.patch(
+  '/:id',
+  authenticate,
+  authorize('operator', 'admin'),
+  async (req: AuthenticatedRequest, res: Response) => {
+    const parsed = updateSlotSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        success: false,
+        message: parsed.error.issues[0]?.message || 'Validation error',
+      });
+      return;
+    }
+
+    const slot = await Slot.findById(req.params.id);
+    if (!slot) {
+      res.status(404).json({ success: false, message: 'Slot not found' });
+      return;
+    }
+
+    if (
+      req.user?.role !== 'admin' &&
+      String(slot.doctorId) !== String(req.user?.userId)
+    ) {
+      res.status(403).json({ success: false, message: 'Forbidden' });
+      return;
+    }
+
+    if (slot.isBooked) {
+      res.status(400).json({
+        success: false,
+        message: 'Cannot edit a slot that is already booked',
+      });
+      return;
+    }
+
+    const nextDate = parsed.data.date ?? slot.date;
+    const nextStart = parsed.data.startTime ?? slot.startTime;
+    const nextEnd = parsed.data.endTime ?? slot.endTime;
+
+    if (nextStart >= nextEnd) {
+      res.status(400).json({
+        success: false,
+        message: 'End time must be after start time',
+      });
+      return;
+    }
+
+    const overlapping = await Slot.findOne({
+      _id: { $ne: slot._id },
+      doctorId: slot.doctorId,
+      date: nextDate,
+      startTime: { $lt: nextEnd },
+      endTime: { $gt: nextStart },
+    });
+
+    if (overlapping) {
+      res.status(409).json({
+        success: false,
+        message: 'Another consultation slot overlaps this time range',
+      });
+      return;
+    }
+
+    slot.date = nextDate;
+    slot.startTime = nextStart;
+    slot.endTime = nextEnd;
+    if (parsed.data.consultationFee !== undefined) {
+      slot.consultationFee = parsed.data.consultationFee;
+    }
+    if (parsed.data.mode) {
+      slot.mode = parsed.data.mode;
+    }
+
+    await slot.save();
+    res.json({ success: true, message: 'Slot updated', slot });
+  }
+);
+
 slotsRouter.delete(
   '/:id',
   authenticate,

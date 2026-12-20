@@ -271,3 +271,52 @@ paymentsRouter.post(
     res.json({ success: true });
   }
 );
+
+/**
+ * POST /api/v1/payments/sync-pending
+ * Checks unpaid Stripe Checkout sessions for the logged-in user and confirms any paid ones.
+ */
+paymentsRouter.post(
+  '/sync-pending',
+  authenticate,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const stripe = getStripeClient();
+    if (!stripe) {
+      res.json({ success: true, synced: 0 });
+      return;
+    }
+
+    const pendingPayments = await Payment.find({
+      patientId: req.user?.userId,
+      provider: 'stripe',
+      status: 'Unpaid',
+      transactionId: { $regex: /^cs_/ },
+    }).limit(10);
+
+    let synced = 0;
+    for (const payment of pendingPayments) {
+      try {
+        const session = await stripe.checkout.sessions.retrieve(payment.transactionId);
+        if (session.payment_status === 'paid') {
+          payment.status = 'Paid';
+          payment.paidAt = new Date();
+          await payment.save();
+
+          const apt = await Appointment.findById(payment.appointmentId);
+          if (apt && apt.paymentStatus !== 'Paid') {
+            apt.paymentStatus = 'Paid';
+            if (apt.status === 'Pending') {
+              apt.status = 'Confirmed';
+            }
+            await apt.save();
+          }
+          synced += 1;
+        }
+      } catch {
+        // Ignore individual retrieval errors
+      }
+    }
+
+    res.json({ success: true, synced });
+  }
+);

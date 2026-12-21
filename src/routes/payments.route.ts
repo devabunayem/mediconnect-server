@@ -12,6 +12,84 @@ import { Payment } from '../models/payment.model.js';
 
 export const paymentsRouter = Router();
 
+function getAllowedClientOrigins(): string[] {
+  return env.clientUrl
+    .split(',')
+    .map((o) => o.trim().replace(/\/$/, ''))
+    .filter((o) => o.startsWith('http://') || o.startsWith('https://'));
+}
+
+function resolveClientBaseUrl(candidate?: string): string {
+  const allowed = getAllowedClientOrigins();
+  const fallback = allowed[0] || 'http://localhost:3000';
+  if (!candidate) return fallback;
+  const clean = candidate.trim().replace(/\/$/, '');
+  if (allowed.includes(clean)) return clean;
+  return fallback;
+}
+
+function resolveServerBaseUrl(req: { headers: Record<string, unknown>; protocol: string; get: (name: string) => string | undefined }): string {
+  const protoHeader = req.headers['x-forwarded-proto'];
+  const proto =
+    typeof protoHeader === 'string'
+      ? protoHeader.split(',')[0].trim()
+      : req.protocol || 'https';
+  const hostHeader = req.headers['x-forwarded-host'];
+  const host =
+    typeof hostHeader === 'string'
+      ? hostHeader.split(',')[0].trim()
+      : req.get('host') || 'localhost:5000';
+  return `${proto}://${host}`;
+}
+
+async function confirmStripeSession(stripe: Stripe, sessionId: string) {
+  const session = await stripe.checkout.sessions.retrieve(sessionId);
+  const appointmentId = session.metadata?.appointmentId;
+  if (!appointmentId) {
+    return { session, appointment: null, payment: null, isPaid: false };
+  }
+
+  const appointment = await Appointment.findById(appointmentId).populate(
+    'doctorId',
+    'name department clinicAffiliation licenseNumber'
+  );
+  if (!appointment) {
+    return { session, appointment: null, payment: null, isPaid: false };
+  }
+
+  const isPaid = session.payment_status === 'paid';
+  const payment = await Payment.findOneAndUpdate(
+    { transactionId: session.id },
+    {
+      appointmentId: appointment._id,
+      patientId: appointment.patientId,
+      doctorId:
+        appointment.doctorId &&
+        typeof appointment.doctorId === 'object' &&
+        '_id' in appointment.doctorId
+          ? (appointment.doctorId as { _id: unknown })._id
+          : appointment.doctorId,
+      amount: appointment.consultationFee,
+      currency: session.currency || 'usd',
+      transactionId: session.id,
+      provider: 'stripe',
+      status: isPaid ? 'Paid' : 'Failed',
+      ...(isPaid ? { paidAt: new Date() } : {}),
+    },
+    { upsert: true, new: true }
+  );
+
+  if (isPaid && appointment.paymentStatus !== 'Paid') {
+    appointment.paymentStatus = 'Paid';
+    if (appointment.status === 'Pending') {
+      appointment.status = 'Confirmed';
+    }
+    await appointment.save();
+  }
+
+  return { session, appointment, payment, isPaid };
+}
+
 function getStripeClient(): Stripe | null {
   if (!env.stripeSecretKey) return null;
   return new Stripe(env.stripeSecretKey);
@@ -101,6 +179,12 @@ paymentsRouter.post(
 
     const unitAmount = Math.max(50, Math.round(appointment.consultationFee * 100));
 
+    const clientBase = resolveClientBaseUrl(
+      typeof req.headers.origin === 'string' ? req.headers.origin : undefined
+    );
+    const serverBase = resolveServerBaseUrl(req);
+    const encodedOrigin = encodeURIComponent(clientBase);
+
     const session = await stripe.checkout.sessions.create({
       mode: 'payment',
       payment_method_types: ['card'],
@@ -122,9 +206,10 @@ paymentsRouter.post(
         appointmentId: String(appointment._id),
         patientId: String(appointment.patientId),
         doctorId: String(doctorObj?._id || appointment.doctorId),
+        clientOrigin: clientBase,
       },
-      success_url: `${env.clientUrl}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${env.clientUrl}/payment/cancel?appointment_id=${appointment._id}`,
+      success_url: `${serverBase}/api/v1/payments/callback/success?session_id={CHECKOUT_SESSION_ID}&origin=${encodedOrigin}`,
+      cancel_url: `${serverBase}/api/v1/payments/callback/cancel?appointment_id=${appointment._id}&origin=${encodedOrigin}`,
     });
 
     await Payment.findOneAndUpdate(
@@ -149,6 +234,66 @@ paymentsRouter.post(
     });
   }
 );
+
+/**
+ * GET /api/v1/payments/callback/success
+ * Custom Stripe receiver endpoint: verifies payment & updates MongoDB immediately,
+ * then 302-redirects straight to /payment/success (or /payment/fail).
+ */
+paymentsRouter.get('/callback/success', async (req, res: Response) => {
+  const originParam = typeof req.query.origin === 'string' ? req.query.origin : undefined;
+  const clientBase = resolveClientBaseUrl(originParam);
+  const sessionId = typeof req.query.session_id === 'string' ? req.query.session_id : '';
+
+  if (!sessionId || !sessionId.startsWith('cs_')) {
+    res.redirect(302, `${clientBase}/payment/fail?reason=invalid_session`);
+    return;
+  }
+
+  const stripe = getStripeClient();
+  if (!stripe) {
+    res.redirect(302, `${clientBase}/payment/fail?reason=gateway_unavailable`);
+    return;
+  }
+
+  try {
+    const { isPaid, appointment } = await confirmStripeSession(stripe, sessionId);
+    const appointmentId = appointment ? String(appointment._id) : '';
+    if (isPaid) {
+      res.redirect(
+        302,
+        `${clientBase}/payment/success?session_id=${encodeURIComponent(sessionId)}&verified=1`
+      );
+      return;
+    }
+
+    res.redirect(
+      302,
+      `${clientBase}/payment/fail?session_id=${encodeURIComponent(sessionId)}${appointmentId ? `&appointment_id=${encodeURIComponent(appointmentId)}` : ''}`
+    );
+  } catch {
+    res.redirect(
+      302,
+      `${clientBase}/payment/fail?session_id=${encodeURIComponent(sessionId)}&reason=verify_error`
+    );
+  }
+});
+
+/**
+ * GET /api/v1/payments/callback/cancel
+ * Custom Stripe cancel receiver endpoint: cleanly redirects to /payment/cancel.
+ */
+paymentsRouter.get('/callback/cancel', (req, res: Response) => {
+  const originParam = typeof req.query.origin === 'string' ? req.query.origin : undefined;
+  const clientBase = resolveClientBaseUrl(originParam);
+  const appointmentId =
+    typeof req.query.appointment_id === 'string' ? req.query.appointment_id : '';
+
+  res.redirect(
+    302,
+    `${clientBase}/payment/cancel${appointmentId ? `?appointment_id=${encodeURIComponent(appointmentId)}` : ''}`
+  );
+});
 
 /**
  * GET /api/v1/payments/verify-session/:sessionId

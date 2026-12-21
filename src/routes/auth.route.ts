@@ -115,6 +115,165 @@ authRouter.post('/register', async (req, res: Response) => {
   });
 });
 
+function getAllowedOrigins(): string[] {
+  return env.clientUrl
+    .split(',')
+    .map((o) => o.trim().replace(/\/$/, ''))
+    .filter((o) => o.startsWith('http://') || o.startsWith('https://'));
+}
+
+function resolveClientOrigin(candidate?: string): string {
+  const allowed = getAllowedOrigins();
+  const fallback = allowed[0] || 'http://localhost:3000';
+  if (!candidate) return fallback;
+  const clean = candidate.trim().replace(/\/$/, '');
+  return allowed.includes(clean) ? clean : fallback;
+}
+
+function resolveServerOrigin(req: {
+  headers: Record<string, unknown>;
+  protocol: string;
+  get: (name: string) => string | undefined;
+}): string {
+  const protoHeader = req.headers['x-forwarded-proto'];
+  const proto =
+    typeof protoHeader === 'string'
+      ? protoHeader.split(',')[0].trim()
+      : req.protocol || 'https';
+  const hostHeader = req.headers['x-forwarded-host'];
+  const host =
+    typeof hostHeader === 'string'
+      ? hostHeader.split(',')[0].trim()
+      : req.get('host') || 'localhost:5000';
+  return `${proto}://${host}`;
+}
+
+authRouter.get('/google/start', (req, res: Response) => {
+  if (!env.googleClientId || !env.googleClientSecret) {
+    const clientBase = resolveClientOrigin(
+      typeof req.query.origin === 'string' ? req.query.origin : undefined
+    );
+    res.redirect(302, `${clientBase}/login?google_error=not_configured`);
+    return;
+  }
+
+  const clientBase = resolveClientOrigin(
+    typeof req.query.origin === 'string' ? req.query.origin : undefined
+  );
+  const serverBase = resolveServerOrigin(req);
+  const redirectUri = `${serverBase}/api/v1/auth/google/callback`;
+  const state = Buffer.from(JSON.stringify({ origin: clientBase })).toString('base64url');
+
+  const params = new URLSearchParams({
+    client_id: env.googleClientId,
+    redirect_uri: redirectUri,
+    response_type: 'code',
+    scope: 'openid email profile',
+    prompt: 'select_account',
+    state,
+  });
+
+  res.redirect(302, `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
+});
+
+authRouter.get('/google/callback', async (req, res: Response) => {
+  let clientBase = resolveClientOrigin();
+  const stateParam = typeof req.query.state === 'string' ? req.query.state : '';
+  if (stateParam) {
+    try {
+      const decoded = JSON.parse(Buffer.from(stateParam, 'base64url').toString('utf8')) as {
+        origin?: string;
+      };
+      if (decoded.origin) {
+        clientBase = resolveClientOrigin(decoded.origin);
+      }
+    } catch {
+      // Keep default origin
+    }
+  }
+
+  const errorParam = typeof req.query.error === 'string' ? req.query.error : '';
+  const code = typeof req.query.code === 'string' ? req.query.code : '';
+  if (errorParam || !code) {
+    res.redirect(
+      302,
+      `${clientBase}/login?google_error=${encodeURIComponent(errorParam || 'cancelled')}`
+    );
+    return;
+  }
+
+  if (!env.googleClientId || !env.googleClientSecret) {
+    res.redirect(302, `${clientBase}/login?google_error=not_configured`);
+    return;
+  }
+
+  try {
+    const serverBase = resolveServerOrigin(req);
+    const redirectUri = `${serverBase}/api/v1/auth/google/callback`;
+
+    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code,
+        client_id: env.googleClientId,
+        client_secret: env.googleClientSecret,
+        redirect_uri: redirectUri,
+        grant_type: 'authorization_code',
+      }).toString(),
+    });
+
+    const tokenJson = (await tokenRes.json()) as { id_token?: string; error?: string };
+    if (!tokenRes.ok || !tokenJson.id_token) {
+      res.redirect(302, `${clientBase}/login?google_error=token_exchange_failed`);
+      return;
+    }
+
+    const ticket = await googleClient.verifyIdToken({
+      idToken: tokenJson.id_token,
+      audience: env.googleClientId,
+    });
+    const payload = ticket.getPayload();
+    if (!payload?.email) {
+      res.redirect(302, `${clientBase}/login?google_error=missing_email`);
+      return;
+    }
+
+    const email = payload.email.toLowerCase();
+    let user = await User.findOne({ email });
+    if (user) {
+      if (user.verificationStatus === 'suspended') {
+        res.redirect(302, `${clientBase}/login?google_error=account_suspended`);
+        return;
+      }
+      if (!user.profileImage && payload.picture) {
+        user.profileImage = payload.picture;
+        await user.save();
+      }
+    } else {
+      const randomPassword = crypto.randomBytes(24).toString('hex');
+      const passwordHash = await bcrypt.hash(randomPassword, 10);
+      user = await User.create({
+        name: payload.name || email.split('@')[0] || 'Patient',
+        email,
+        passwordHash,
+        role: 'patient',
+        profileImage: payload.picture || undefined,
+        verificationStatus: 'approved',
+        isVerified: true,
+      });
+    }
+
+    const token = signToken(user);
+    res.redirect(
+      302,
+      `${clientBase}/login?google_token=${encodeURIComponent(token)}&google_role=${encodeURIComponent(user.role)}`
+    );
+  } catch {
+    res.redirect(302, `${clientBase}/login?google_error=oauth_failed`);
+  }
+});
+
 authRouter.post('/google', async (req, res: Response) => {
   const parsed = googleAuthSchema.safeParse(req.body);
   if (!parsed.success) {

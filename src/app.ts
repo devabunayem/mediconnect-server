@@ -11,7 +11,7 @@ import { authRouter } from './routes/auth.route.js';
 import { contactRouter } from './routes/contact.route.js';
 import { doctorsRouter } from './routes/doctors.route.js';
 import { healthRouter } from './routes/health.route.js';
-import { paymentsRouter } from './routes/payments.route.js';
+import { paymentsRouter, stripeWebhookHandler } from './routes/payments.route.js';
 import { slotsRouter } from './routes/slots.route.js';
 
 export const app = express();
@@ -43,6 +43,13 @@ app.use(
     credentials: true,
   })
 );
+// Stripe webhook MUST receive raw Buffer before express.json() parses the body
+app.post(
+  '/api/v1/payments/webhook',
+  express.raw({ type: 'application/json' }),
+  stripeWebhookHandler
+);
+
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 

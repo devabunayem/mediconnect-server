@@ -236,6 +236,84 @@ paymentsRouter.post(
 );
 
 /**
+ * POST /api/v1/payments/webhook
+ * Mounted with express.raw({ type: 'application/json' }) BEFORE express.json() in app.ts.
+ * Handles background Stripe events even if the user closes their browser after paying.
+ */
+export async function stripeWebhookHandler(
+  req: import('express').Request,
+  res: Response
+) {
+  const stripe = getStripeClient();
+  if (!stripe) {
+    res.status(503).json({ success: false, message: 'Stripe is not configured' });
+    return;
+  }
+
+  if (!env.stripeWebhookSecret) {
+    res.status(503).json({
+      success: false,
+      message: 'STRIPE_WEBHOOK_SECRET is not configured on the server',
+    });
+    return;
+  }
+
+  const signature = req.headers['stripe-signature'];
+  if (!signature || typeof signature !== 'string') {
+    res.status(400).json({ success: false, message: 'Missing stripe-signature header' });
+    return;
+  }
+
+  let event: Stripe.Event;
+  try {
+    event = stripe.webhooks.constructEvent(
+      req.body as Buffer,
+      signature,
+      env.stripeWebhookSecret
+    );
+  } catch (err) {
+    res.status(400).json({
+      success: false,
+      message: err instanceof Error ? err.message : 'Invalid webhook signature',
+    });
+    return;
+  }
+
+  try {
+    switch (event.type) {
+      case 'checkout.session.completed':
+      case 'checkout.session.async_payment_succeeded': {
+        const session = event.data.object as Stripe.Checkout.Session;
+        if (session?.id && session.id.startsWith('cs_')) {
+          await confirmStripeSession(stripe, session.id);
+        }
+        break;
+      }
+      case 'checkout.session.async_payment_failed':
+      case 'checkout.session.expired': {
+        const session = event.data.object as Stripe.Checkout.Session;
+        if (session?.id) {
+          await Payment.findOneAndUpdate(
+            { transactionId: session.id, status: 'Unpaid' },
+            { status: 'Failed' }
+          );
+        }
+        break;
+      }
+      default:
+        break;
+    }
+
+    res.json({ received: true, type: event.type });
+  } catch (err) {
+    res.status(500).json({
+      success: false,
+      message: err instanceof Error ? err.message : 'Webhook handler failed',
+    });
+  }
+}
+
+/**
  * GET /api/v1/payments/callback/success
  * Custom Stripe receiver endpoint: verifies payment & updates MongoDB immediately,
  * then 302-redirects straight to /payment/success (or /payment/fail).

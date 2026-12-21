@@ -19,6 +19,7 @@ doctorsRouter.get('/doctors', async (req: Request, res: Response) => {
     search,
     department,
     departments,
+    condition,
     minFee,
     maxFee,
     minRating,
@@ -85,6 +86,10 @@ doctorsRouter.get('/doctors', async (req: Request, res: Response) => {
     }
   }
 
+  if (condition) {
+    filter.conditions = { $regex: new RegExp(escapeRegex(condition.trim()), 'i') };
+  }
+
   if (search) {
     const regex = new RegExp(escapeRegex(search.trim()), 'i');
     filter.$or = [
@@ -94,6 +99,7 @@ doctorsRouter.get('/doctors', async (req: Request, res: Response) => {
       { clinicAffiliation: regex },
       { location: regex },
       { bio: regex },
+      { conditions: regex },
     ];
   }
 

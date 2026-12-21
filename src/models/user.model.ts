@@ -19,6 +19,7 @@ export interface IUser extends Document {
   consultationFee?: number;
   experienceYears?: number;
   qualifications?: string;
+  conditions?: string[];
   licenseNumber?: string;
   licenseDocumentUrl?: string;
   verificationStatus: VerificationStatus;
@@ -61,6 +62,7 @@ const userSchema = new Schema<IUser>(
     consultationFee: { type: Number, min: 0, index: true },
     experienceYears: { type: Number, min: 0 },
     qualifications: { type: String, trim: true },
+    conditions: [{ type: String, trim: true, lowercase: true }],
     licenseNumber: { type: String, trim: true },
     licenseDocumentUrl: { type: String, trim: true },
     verificationStatus: {
